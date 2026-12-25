@@ -1,0 +1,62 @@
+{
+  "name": "mcp-probe",
+  "version": "0.1.0",
+  "description": "CLI & TypeScript library for auditing MCP servers: schema linting, context-window token budgets, and declarative contract tests over stdio & HTTP.",
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "ai-agents",
+    "cli",
+    "linter",
+    "contract-testing",
+    "tokens",
+    "devtools"
+  ],
+  "license": "MIT",
+  "author": "Nadav Shtibel",
+  "homepage": "https://github.com/Shtibel1/mcp-probe#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Shtibel1/mcp-probe.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Shtibel1/mcp-probe/issues"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "mcp-probe": "./dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "examples",
+    "CHANGELOG.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "pretest": "npm run build",
+    "test": "vitest run",
+    "start": "node dist/cli.js",
+    "prepare": "npm run build"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.43",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.12"
+  }
+}

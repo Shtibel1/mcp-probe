@@ -1,0 +1,45 @@
+# Contract for the server in test/fixtures/clean-server.ts.
+# Run it from a checkout:
+#   npm ci
+#   node dist/cli.js test --contracts examples/contracts.example.yaml \
+#     --stdio "node --import tsx test/fixtures/stdio.ts"
+
+expect:
+  tools: [get_user, sum_numbers]
+  resources: [config://app, "users://{id}"]
+  prompts: [greet]
+
+cases:
+  - title: returns a user profile
+    name: get_user            # kind defaults to "tool"
+    args: { id: 7 }
+    maxLatencyMs: 2000
+    contains: ['"admin"']
+    notContains: [password]
+    json:
+      - { path: id, equals: 7 }
+      - { path: tags.0, type: string }
+      - { path: manager, equals: null }
+      - { path: password, exists: false }
+
+  - title: rejects an unknown user
+    name: get_user
+    args: { id: 101 }
+    expectError: true
+    contains: [not found]
+
+  - title: reads structured output
+    name: sum_numbers
+    args: { values: [1, 2, 3] }
+    json:
+      - { path: total, equals: 6 }
+
+  - kind: resource
+    uri: config://app
+    json:
+      - { path: env, type: string }
+
+  - kind: prompt
+    name: greet
+    args: { name: Nadav }
+    matches: ["hello to \\w+"]
