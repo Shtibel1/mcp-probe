@@ -1,5 +1,16 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { LINT_RULES, ProbeClient, ProbeConnectionError, type ProbeTarget, parseContract, probeServer } from '../src/index.js';
+import {
+  captureSnapshot,
+  diffSnapshots,
+  LINT_RULES,
+  ProbeClient,
+  ProbeConnectionError,
+  type ProbeTarget,
+  parseContract,
+  parseSnapshot,
+  probeServer,
+  serializeSnapshot,
+} from '../src/index.js';
 import { createCleanServer } from './fixtures/clean-server.js';
 import { createFlawedServer } from './fixtures/flawed-server.js';
 import { type HttpFixture, startHttp } from './fixtures/http.js';
@@ -79,6 +90,17 @@ describe.each<[string, (kind: 'clean' | 'flawed') => ProbeTarget]>([
     expect(report.contracts?.cases[0]?.failures[0]).toContain('lookup exploded');
   });
 
+  it('captures a snapshot that survives a round trip and shows no changes', async () => {
+    for (const kind of ['clean', 'flawed'] as const) {
+      const baseline = parseSnapshot(serializeSnapshot(await captureSnapshot(target(kind))));
+      expect(diffSnapshots(baseline, await captureSnapshot(target(kind)), { maxTokenDelta: 0 })).toMatchObject({
+        passed: true,
+        breaking: [],
+        nonBreaking: [],
+      });
+    }
+  });
+
   it('times out slow calls without hanging', async () => {
     const report = await probeServer(target('clean'), {
       command: 'test',
@@ -103,6 +125,12 @@ describe('connections', () => {
     const headers = { Authorization: 'Bearer let-me-in' };
     expect((await probeServer({ type: 'http', url: guarded.url, headers })).passed).toBe(true);
     await expect(probeServer({ type: 'http', url: guarded.url })).rejects.toThrow(ProbeConnectionError);
+  });
+
+  it('captures the same snapshot over both transports', async () => {
+    const [stdio, http] = await Promise.all([captureSnapshot(stdioTarget('clean')), captureSnapshot({ type: 'http', url: clean.url })]);
+    expect(serializeSnapshot(http)).toBe(serializeSnapshot(stdio));
+    expect(clean.openSessions()).toBe(0);
   });
 
   it('terminates its HTTP session', async () => {

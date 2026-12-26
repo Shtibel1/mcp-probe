@@ -25,6 +25,17 @@ export {
   runContracts,
 } from './contracts.js';
 export {
+  CHANGE_KINDS,
+  type CatalogChange,
+  type ChangeKind,
+  type DiffOptions,
+  diffSnapshots,
+  type SnapshotDiff,
+  type TokenDelta,
+  type TokenDiff,
+  type ToolTokenDelta,
+} from './diff.js';
+export {
   LINT_RULES,
   type LintFinding,
   type LintOptions,
@@ -36,12 +47,32 @@ export {
 export {
   type AuditReport,
   auditSnapshot,
+  captureSnapshot,
   type ProbeCommand,
   type ProbeOptions,
   type ProbeReport,
   probeServer,
 } from './probe.js';
-export { type FormatOptions, formatReport, REPORT_FORMATS, type ReportFormat } from './reporters.js';
+export {
+  type FormatOptions,
+  formatDiff,
+  formatDiffJson,
+  formatDiffJunit,
+  formatDiffMarkdown,
+  formatDiffText,
+  formatReport,
+  REPORT_FORMATS,
+  type ReportFormat,
+} from './reporters.js';
+export {
+  type CatalogSnapshot,
+  createSnapshot,
+  parseSnapshot,
+  SNAPSHOT_SCHEMA_VERSION,
+  SnapshotParseError,
+  type SnapshotTokens,
+  serializeSnapshot,
+} from './snapshot.js';
 export {
   analyzeTokens,
   type BudgetOptions,

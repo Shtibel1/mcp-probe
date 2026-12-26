@@ -55,7 +55,7 @@ const HINTS = ['readOnlyHint', 'destructiveHint', 'idempotentHint'];
 const SEVERITY_ORDER: Record<Severity, number> = { error: 0, warning: 1, info: 2 };
 
 type Report = (id: RuleId, target: string, message: string, suggestion: string, severity?: Severity) => void;
-type Json = Record<string, unknown>;
+export type Json = Record<string, unknown>;
 
 export function isRuleId(value: string): value is RuleId {
   return Object.hasOwn(LINT_RULES, value);
@@ -244,7 +244,7 @@ function hasDescription(property: unknown, root: Json): boolean {
   return described(property) || described(resolveRef(property, root));
 }
 
-function resolveRef(node: Json, root: Json): Json | undefined {
+export function resolveRef(node: Json, root: Json): Json | undefined {
   if (typeof node.$ref !== 'string' || !node.$ref.startsWith('#')) return undefined;
   let current: unknown = root;
   for (const part of node.$ref.slice(1).split('/').filter(Boolean)) {
@@ -304,10 +304,10 @@ function lintBudget(snapshot: ServerSnapshot, options: BudgetOptions, report: Re
   );
 }
 
-function isObject(value: unknown): value is Json {
+export function isObject(value: unknown): value is Json {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function asObject(value: unknown): Json {
+export function asObject(value: unknown): Json {
   return isObject(value) ? value : {};
 }

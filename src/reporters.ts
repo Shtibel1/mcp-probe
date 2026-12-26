@@ -1,5 +1,6 @@
 import { stripVTControlCharacters } from 'node:util';
 import type { ExpectationResult } from './contracts.js';
+import type { CatalogChange, SnapshotDiff, TokenDelta } from './diff.js';
 import { LINT_RULES, type LintFinding, type LintReport, type RuleId, type Severity } from './lint.js';
 import type { ProbeReport } from './probe.js';
 import type { TokenReport } from './tokens.js';
@@ -27,13 +28,30 @@ export function formatReport(report: ProbeReport, format: ReportFormat = 'pretty
   }
 }
 
+export function formatDiff(diff: SnapshotDiff, format: ReportFormat = 'pretty', options: FormatOptions = {}): string {
+  switch (format) {
+    case 'pretty':
+      return formatDiffText(diff, options);
+    case 'json':
+      return formatDiffJson(diff);
+    case 'markdown':
+      return formatDiffMarkdown(diff);
+    case 'junit':
+      return formatDiffJunit(diff);
+  }
+}
+
 // --- pretty ---------------------------------------------------------------
 
 const ANSI = { bold: 1, dim: 2, red: 31, green: 32, yellow: 33, cyan: 36 } as const;
 type Style = keyof typeof ANSI;
 
+function painter(color: boolean): (style: Style, text: string) => string {
+  return (style, text) => (color ? `\u001b[${ANSI[style]}m${text}\u001b[0m` : text);
+}
+
 function formatPretty(report: ProbeReport, color: boolean): string {
-  const paint = (style: Style, text: string) => (color ? `\u001b[${ANSI[style]}m${text}\u001b[0m` : text);
+  const paint = painter(color);
   const mark = (passed: boolean) => (passed ? paint('green', '✔') : paint('red', '✖'));
   const { server, lint, tokens, contracts } = report;
 
@@ -88,6 +106,42 @@ function formatPretty(report: ProbeReport, color: boolean): string {
   return lines.join('\n');
 }
 
+/** The `pretty` format of a diff. */
+export function formatDiffText(diff: SnapshotDiff, options: FormatOptions = {}): string {
+  const paint = painter(options.color ?? false);
+  const { tokens } = diff;
+  const lines = [`${paint('bold', 'mcp-probe diff')}  ${plain(versions(diff))}`, paint('dim', diffSummary(diff))];
+
+  const section = (title: string, style: Style, changes: CatalogChange[]) => {
+    if (changes.length === 0) return;
+    lines.push('', paint('bold', title));
+    const width = Math.max(...changes.map(({ kind }) => kind.length));
+    let previous: string | undefined;
+    for (const { kind, target, message } of changes) {
+      if (target !== previous) lines.push(`  ${plain(target)}`);
+      previous = target;
+      lines.push(`    ${paint(style, kind.padEnd(width))}  ${plain(message)}`);
+    }
+  };
+  section(`Breaking${diff.allowBreaking ? ' (allowed)' : ''}`, diff.allowBreaking ? 'yellow' : 'red', diff.breaking);
+  section('Non-breaking', 'cyan', diff.nonBreaking);
+
+  lines.push('', paint('bold', 'Tokens (estimated)'), `  ${tokenChange(tokens)}${deltaLimit(diff)}`);
+  if (tokens.tools.length > 0 || tokens.delta !== 0) {
+    lines.push(`  ${Object.entries(tokens.categories).map(([name, { delta }]) => `${name} ${signed(delta)}`).join(' · ')}`);
+  }
+  const top = tokens.tools.slice(0, TOP_TOOLS);
+  const width = Math.max(0, ...top.map((tool) => plain(tool.name).length));
+  for (const tool of top) {
+    const change = `${number(tool.baseline)} → ${number(tool.target)}`;
+    lines.push(`  ${plain(tool.name).padEnd(width)} ${signed(tool.delta).padStart(8)}  ${paint('dim', change)}`);
+  }
+  if (tokens.tools.length > TOP_TOOLS) lines.push(paint('dim', `  ... ${plural(tokens.tools.length - TOP_TOOLS, 'more tool')}`));
+
+  lines.push('', diff.passed ? paint('green', 'PASS') : paint('red', 'FAIL'), '');
+  return lines.join('\n');
+}
+
 /** Findings of the same rule and severity, printed together. */
 function groupFindings(findings: LintFinding[]): Array<[LintFinding, ...LintFinding[]]> {
   const groups = new Map<string, [LintFinding, ...LintFinding[]]>();
@@ -103,6 +157,12 @@ function groupFindings(findings: LintFinding[]): Array<[LintFinding, ...LintFind
 /** Server-supplied text must not be able to move the cursor or fake output lines. */
 function plain(text: string): string {
   return stripVTControlCharacters(text).replace(/\s+/g, ' ').replace(/\p{Cc}/gu, '');
+}
+
+// --- json -----------------------------------------------------------------
+
+export function formatDiffJson(diff: SnapshotDiff): string {
+  return `${JSON.stringify(diff, null, 2)}\n`;
 }
 
 // --- markdown -------------------------------------------------------------
@@ -152,6 +212,30 @@ function formatMarkdown(report: ProbeReport): string {
   return `${lines.join('\n')}\n`;
 }
 
+export function formatDiffMarkdown(diff: SnapshotDiff): string {
+  const { tokens } = diff;
+  const lines = [`## ${diff.passed ? '✅' : '❌'} mcp-probe diff: ${md(versions(diff))}`, '', diffSummary(diff)];
+
+  const section = (title: string, changes: CatalogChange[]) => {
+    if (changes.length === 0) return;
+    lines.push('', `### ${title}`, '', '| Target | Change | Details |', '| --- | --- | --- |');
+    for (const { kind, target, message } of changes) lines.push(`| ${md(target)} | ${kind} | ${md(message)} |`);
+  };
+  section(`Breaking changes${diff.allowBreaking ? ' (allowed)' : ''}`, diff.breaking);
+  section('Non-breaking changes', diff.nonBreaking);
+
+  lines.push('', '### Token change', '', `**${tokenChange(tokens)}** (estimated)${deltaLimit(diff)}`);
+  if (tokens.tools.length > 0 || tokens.delta !== 0) {
+    const row = (name: string, { baseline, target, delta }: TokenDelta) =>
+      `| ${name} | ${number(baseline)} | ${number(target)} | ${signed(delta)} |`;
+    lines.push('', '| Part | Baseline | Target | Change |', '| --- | ---: | ---: | ---: |');
+    for (const [name, delta] of Object.entries(tokens.categories)) lines.push(row(`**${name}**`, delta));
+    for (const tool of tokens.tools.slice(0, TOP_TOOLS)) lines.push(row(md(tool.name), tool));
+    if (tokens.tools.length > TOP_TOOLS) lines.push('', `_${plural(tokens.tools.length - TOP_TOOLS, 'more tool')} not shown._`);
+  }
+  return `${lines.join('\n')}\n`;
+}
+
 /** Escapes text for a table cell, including HTML and Markdown syntax from the server. */
 function md(text: string): string {
   return plain(text)
@@ -169,8 +253,13 @@ interface JunitCase {
   output?: string[];
 }
 
+interface JunitSuite {
+  name: string;
+  cases: JunitCase[];
+}
+
 function formatJunit(report: ProbeReport): string {
-  const suites: Array<{ name: string; cases: JunitCase[] }> = [];
+  const suites: JunitSuite[] = [];
   if (report.lint) suites.push({ name: 'lint', cases: lintCases(report.lint) });
   if (report.tokens && report.command === 'tokens') suites.push({ name: 'tokens', cases: [tokenCase(report)] });
   if (report.contracts) {
@@ -186,13 +275,33 @@ function formatJunit(report: ProbeReport): string {
       ],
     });
   }
+  return junitDocument(report.server.name, suites);
+}
 
+/** One suite with two cases: compatibility and token growth. */
+export function formatDiffJunit(diff: SnapshotDiff): string {
+  const { breaking, nonBreaking, allowBreaking, tokens } = diff;
+  const line = (prefix: string) => ({ target, kind, message }: CatalogChange) => `[${prefix}] ${target}: ${message} (${kind})`;
+  const broken = breaking.map(line('breaking'));
+  const summary = `${tokenChange(tokens)}${deltaLimit(diff)}`;
+  const cases: JunitCase[] = [
+    {
+      name: 'no breaking changes',
+      failures: allowBreaking ? [] : broken,
+      output: [...(allowBreaking ? broken : []), ...nonBreaking.map(line('non-breaking'))],
+    },
+    { name: 'token delta', failures: tokens.exceeded ? [summary] : [], output: tokens.exceeded ? [] : [summary] },
+  ];
+  return junitDocument(diff.target.name, [{ name: 'diff', cases }]);
+}
+
+function junitDocument(server: string, suites: JunitSuite[]): string {
   const count = (cases: JunitCase[]) => `tests="${cases.length}" failures="${cases.filter(isFailed).length}" errors="0"`;
   const lines = ['<?xml version="1.0" encoding="UTF-8"?>'];
   lines.push(`<testsuites name="mcp-probe" ${count(suites.flatMap((suite) => suite.cases))}>`);
   for (const { name, cases } of suites) {
     const time = cases.reduce((total, item) => total + (item.time ?? 0), 0);
-    lines.push(`  <testsuite name="${xml(`${report.server.name}.${name}`)}" ${count(cases)} time="${time.toFixed(3)}">`);
+    lines.push(`  <testsuite name="${xml(`${server}.${name}`)}" ${count(cases)} time="${time.toFixed(3)}">`);
     for (const item of cases) lines.push(...junitCase(item, name));
     lines.push('  </testsuite>');
   }
@@ -290,6 +399,30 @@ function topTools(tokens: TokenReport): TokenReport['tools'] {
 
 function expectationTitle({ kind, name }: ExpectationResult): string {
   return `lists ${kind} ${name}`;
+}
+
+function versions({ baseline, target }: SnapshotDiff): string {
+  const to = baseline.name === target.name ? target.version : `${target.name} ${target.version}`;
+  return `${baseline.name} ${baseline.version} → ${to}`;
+}
+
+function diffSummary({ breaking, nonBreaking }: SnapshotDiff): string {
+  if (breaking.length + nonBreaking.length === 0) return 'no changes';
+  return `${breaking.length} breaking · ${nonBreaking.length} non-breaking`;
+}
+
+function tokenChange({ baseline, target, delta, percent }: TokenDelta): string {
+  const relative = percent === null || delta === 0 ? '' : `, ${percent > 0 ? '+' : ''}${percent}%`;
+  return `${number(baseline)} → ${number(target)} tokens (${signed(delta)}${relative})`;
+}
+
+function deltaLimit({ tokens: { maxDelta, exceeded } }: SnapshotDiff): string {
+  if (maxDelta === undefined) return '';
+  return ` · limit ${signed(maxDelta)} ${exceeded ? 'exceeded' : 'ok'}`;
+}
+
+function signed(value: number): string {
+  return (value > 0 ? '+' : '') + number(value);
 }
 
 function plural(count: number, noun: string): string {

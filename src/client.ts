@@ -38,7 +38,7 @@ export type ProbeTarget = StdioTarget | HttpTarget;
  * inputSchema root is not an object. Those are exactly the defects the linter
  * has to report, so discovery parses only the fields it cannot do without.
  */
-const ToolSchema = z.looseObject({
+export const ToolSchema = z.looseObject({
   name: z.string(),
   title: z.string().optional(),
   description: z.string().optional(),
@@ -47,21 +47,21 @@ const ToolSchema = z.looseObject({
   annotations: z.record(z.string(), z.unknown()).optional(),
 });
 
-const ResourceSchema = z.looseObject({
+export const ResourceSchema = z.looseObject({
   uri: z.string(),
   name: z.string().optional(),
   description: z.string().optional(),
   mimeType: z.string().optional(),
 });
 
-const ResourceTemplateSchema = z.looseObject({
+export const ResourceTemplateSchema = z.looseObject({
   uriTemplate: z.string(),
   name: z.string().optional(),
   description: z.string().optional(),
   mimeType: z.string().optional(),
 });
 
-const PromptSchema = z.looseObject({
+export const PromptSchema = z.looseObject({
   name: z.string(),
   description: z.string().optional(),
   arguments: z

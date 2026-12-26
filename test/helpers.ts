@@ -3,7 +3,9 @@ import type { ServerSnapshot, StdioTarget, ToolInfo } from '../src/index.js';
 
 const fixture = fileURLToPath(new URL('./fixtures/stdio.ts', import.meta.url));
 
-export function stdioTarget(kind: 'clean' | 'flawed'): StdioTarget {
+export type FixtureKind = 'clean' | 'evolved' | 'flawed';
+
+export function stdioTarget(kind: FixtureKind): StdioTarget {
   return { type: 'stdio', command: process.execPath, args: ['--import', 'tsx', fixture, kind] };
 }
 

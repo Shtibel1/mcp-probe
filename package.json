@@ -1,7 +1,7 @@
 {
   "name": "mcp-probe",
-  "version": "0.1.0",
-  "description": "CLI & TypeScript library for auditing MCP servers: schema linting, context-window token budgets, and declarative contract tests over stdio & HTTP.",
+  "version": "0.2.0",
+  "description": "CLI & TypeScript library for auditing MCP servers: schema linting, context-window token budgets, breaking-change diffs, and declarative contract tests over stdio & HTTP.",
   "keywords": [
     "mcp",
     "model-context-protocol",
@@ -9,6 +9,8 @@
     "cli",
     "linter",
     "contract-testing",
+    "schema-diff",
+    "breaking-changes",
     "tokens",
     "devtools"
   ],

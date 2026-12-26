@@ -8,14 +8,19 @@ import { DEFAULT_MAX_TOKENS, DEFAULT_WARN_TOKENS } from './tokens.js';
 export const HELP = `mcp-probe - audit Model Context Protocol servers
 
 Usage:
-  mcp-probe audit  (--stdio <cmd> | --url <url>) [--contracts <path>] [options]
-  mcp-probe test   (--stdio <cmd> | --url <url>) --contracts <path> [options]
-  mcp-probe tokens (--stdio <cmd> | --url <url>) [options]
+  mcp-probe audit    (--stdio <cmd> | --url <url>) [--contracts <path>] [options]
+  mcp-probe test     (--stdio <cmd> | --url <url>) --contracts <path> [options]
+  mcp-probe tokens   (--stdio <cmd> | --url <url>) [options]
+  mcp-probe snapshot (--stdio <cmd> | --url <url>) [--output <file>]
+  mcp-probe diff     (--stdio <cmd> | --url <url> | --target <file>)
+                     --baseline <file> [options]
 
 Commands:
-  audit    Lint the catalog, check its token budget and run contracts if given
-  test     Run a contract file only
-  tokens   Show what each tool costs in context
+  audit     Lint the catalog, check its token budget and run contracts if given
+  test      Run a contract file only
+  tokens    Show what each tool costs in context
+  snapshot  Save the catalog as stable JSON
+  diff      Compare the catalog with a snapshot and fail on breaking changes
 
 Options:
   --stdio <cmd>       Start a server and talk to it over stdio
@@ -25,11 +30,16 @@ Options:
                       without a value it is passed through from this shell
   --contracts <path>  YAML or JSON contract file
   --format <name>     ${REPORT_FORMATS.join(' | ')} (default pretty)
-  --out <file>        Write the report to a file instead of stdout
+  -o, --output <file> Write to a file instead of stdout (--out also works)
   --strict            Fail on warnings
   --disable <rule>    Turn off a lint rule, repeatable
   --warn-tokens <n>   Token budget warning threshold (default ${DEFAULT_WARN_TOKENS})
   --max-tokens <n>    Token budget limit (default ${DEFAULT_MAX_TOKENS})
+  --baseline <file>   Snapshot to compare with (diff)
+  --target <file>     Compare another snapshot instead of a live server (diff)
+  --allow-breaking    Report breaking changes without failing (diff)
+  --max-token-delta <n>
+                      Fail when the catalog grows by more than n tokens (diff)
   --timeout <ms>      Per-request timeout (default ${DEFAULT_TIMEOUT_MS})
   --version           Print the version
   --help              Print this help
@@ -37,14 +47,14 @@ Options:
 Exit codes:
   0  all checks passed
   1  a check failed
-  2  usage, contract file or connection error
+  2  usage, contract file, snapshot file or connection error
 `;
 
 export class UsageError extends Error {
   override name = 'UsageError';
 }
 
-export interface CliOptions {
+export interface ProbeCliOptions {
   command: ProbeCommand;
   target: ProbeTarget;
   contractsPath?: string;
@@ -57,6 +67,30 @@ export interface CliOptions {
   timeoutMs?: number;
 }
 
+export interface SnapshotCliOptions {
+  command: 'snapshot';
+  target: ProbeTarget;
+  out?: string;
+  timeoutMs?: number;
+}
+
+export interface DiffCliOptions {
+  command: 'diff';
+  baselinePath: string;
+  /** A live server, or the path of another snapshot. */
+  target: ProbeTarget | { type: 'file'; path: string };
+  format: ReportFormat;
+  out?: string;
+  allowBreaking: boolean;
+  maxTokenDelta?: number;
+  timeoutMs?: number;
+}
+
+export type CliOptions = ProbeCliOptions | SnapshotCliOptions | DiffCliOptions;
+
+const COMMANDS = ['audit', 'test', 'tokens', 'snapshot', 'diff'] as const;
+type Command = (typeof COMMANDS)[number];
+
 const OPTIONS = {
   stdio: { type: 'string' },
   url: { type: 'string' },
@@ -65,14 +99,23 @@ const OPTIONS = {
   contracts: { type: 'string' },
   format: { type: 'string' },
   out: { type: 'string' },
+  output: { type: 'string', short: 'o' },
   strict: { type: 'boolean' },
   disable: { type: 'string', multiple: true },
   'warn-tokens': { type: 'string' },
   'max-tokens': { type: 'string' },
+  baseline: { type: 'string' },
+  target: { type: 'string' },
+  'allow-breaking': { type: 'boolean' },
+  'max-token-delta': { type: 'string' },
   timeout: { type: 'string' },
   version: { type: 'boolean', short: 'v' },
   help: { type: 'boolean', short: 'h' },
 } as const;
+
+/** Options that only some commands act on. Ignoring one silently could hide a check that never ran. */
+const AUDIT_OPTIONS = ['strict', 'disable', 'warn-tokens', 'max-tokens'] as const;
+const DIFF_OPTIONS = ['baseline', 'target', 'allow-breaking', 'max-token-delta'] as const;
 
 export function parseCliArgs(argv: string[], env: NodeJS.ProcessEnv = process.env): CliOptions | 'help' | 'version' {
   const { values, positionals } = parse(argv);
@@ -80,18 +123,46 @@ export function parseCliArgs(argv: string[], env: NodeJS.ProcessEnv = process.en
   if (values.version) return 'version';
 
   const [command, ...extra] = positionals;
-  if (command === undefined) throw new UsageError('Missing command: audit, test or tokens');
-  if (command !== 'audit' && command !== 'test' && command !== 'tokens') {
-    throw new UsageError(`Unknown command "${command}": use audit, test or tokens`);
+  if (command === undefined) throw new UsageError(`Missing command: ${COMMANDS.join(', ')}`);
+  if (!isCommand(command)) {
+    throw new UsageError(`Unknown command "${command}": use ${COMMANDS.join(', ')}`);
   }
   if (extra.length > 0) {
     throw new UsageError(`Unexpected argument "${extra[0]}" (quote the whole --stdio command)`);
   }
+  const isProbe = command === 'audit' || command === 'test' || command === 'tokens';
+  for (const option of [...(command === 'diff' ? [] : DIFF_OPTIONS), ...(isProbe ? [] : AUDIT_OPTIONS)]) {
+    if (values[option] !== undefined) throw new UsageError(`--${option} does not apply to the ${command} command`);
+  }
+  if (values.out !== undefined && values.output !== undefined) throw new UsageError('Pass --output or --out, not both');
+  const out = values.output ?? values.out;
+  const timeoutMs = positiveInteger('--timeout', values.timeout);
+
   if (command === 'test' && !values.contracts) throw new UsageError('The test command needs --contracts <path>');
-  if (command === 'tokens' && values.contracts) throw new UsageError('The tokens command does not run contracts');
+  if (command !== 'audit' && command !== 'test' && values.contracts) {
+    throw new UsageError(`The ${command} command does not run contracts`);
+  }
 
   const format = values.format ?? 'pretty';
   if (!isFormat(format)) throw new UsageError(`Unknown format "${format}": use ${REPORT_FORMATS.join(', ')}`);
+
+  if (command === 'snapshot') {
+    if (values.format !== undefined && format !== 'json') throw new UsageError('The snapshot command always writes JSON');
+    return { command, target: parseTarget(values, env), out, timeoutMs };
+  }
+  if (command === 'diff') {
+    if (!values.baseline) throw new UsageError('The diff command needs --baseline <file>');
+    return {
+      command,
+      baselinePath: values.baseline,
+      target: parseDiffTarget(values, env),
+      format,
+      out,
+      allowBreaking: values['allow-breaking'] ?? false,
+      maxTokenDelta: integer('--max-token-delta', values['max-token-delta'], 0),
+      timeoutMs,
+    };
+  }
 
   const disabledRules = (values.disable ?? []).map((rule) => {
     if (!isRuleId(rule)) {
@@ -105,12 +176,12 @@ export function parseCliArgs(argv: string[], env: NodeJS.ProcessEnv = process.en
     target: parseTarget(values, env),
     contractsPath: values.contracts,
     format,
-    out: values.out,
+    out,
     strict: values.strict ?? false,
     disabledRules,
     warnTokens: positiveInteger('--warn-tokens', values['warn-tokens']),
     maxTokens: positiveInteger('--max-tokens', values['max-tokens']),
-    timeoutMs: positiveInteger('--timeout', values.timeout),
+    timeoutMs,
   };
 }
 
@@ -122,10 +193,24 @@ function parse(argv: string[]) {
   }
 }
 
-function parseTarget(
-  values: { stdio?: string; url?: string; header?: string[]; env?: string[] },
-  env: NodeJS.ProcessEnv,
-): ProbeTarget {
+interface TargetValues {
+  stdio?: string;
+  url?: string;
+  header?: string[];
+  env?: string[];
+}
+
+function parseDiffTarget(values: TargetValues & { target?: string }, env: NodeJS.ProcessEnv): DiffCliOptions['target'] {
+  const given = [values.stdio, values.url, values.target].filter((value) => value !== undefined);
+  if (given.length !== 1) throw new UsageError('Pass exactly one of --stdio <cmd>, --url <url> or --target <file>');
+  if (values.target === undefined) return parseTarget(values, env);
+  if (values.header) throw new UsageError('--header only applies to --url');
+  if (values.env) throw new UsageError('--env only applies to --stdio');
+  if (values.target === '') throw new UsageError('--target needs a file');
+  return { type: 'file', path: values.target };
+}
+
+function parseTarget(values: TargetValues, env: NodeJS.ProcessEnv): ProbeTarget {
   if ((values.stdio === undefined) === (values.url === undefined)) {
     throw new UsageError('Pass exactly one of --stdio <cmd> or --url <url>');
   }
@@ -158,12 +243,20 @@ function parseEnv(item: string, env: NodeJS.ProcessEnv): [string, string] {
 }
 
 function positiveInteger(flag: string, value: string | undefined): number | undefined {
+  return integer(flag, value, 1);
+}
+
+function integer(flag: string, value: string | undefined, min: 0 | 1): number | undefined {
   if (value === undefined) return undefined;
   const parsed = Number(value);
-  if (!/^\d+$/.test(value) || !Number.isSafeInteger(parsed) || parsed < 1) {
-    throw new UsageError(`${flag} must be a positive integer, got "${value}"`);
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(parsed) || parsed < min) {
+    throw new UsageError(`${flag} must be a ${min === 0 ? 'non-negative' : 'positive'} integer, got "${value}"`);
   }
   return parsed;
+}
+
+function isCommand(value: string): value is Command {
+  return (COMMANDS as readonly string[]).includes(value);
 }
 
 function isFormat(value: string): value is ReportFormat {

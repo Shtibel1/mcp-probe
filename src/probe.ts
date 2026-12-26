@@ -1,6 +1,7 @@
 import { describeTarget, ProbeClient, type ProbeTarget, type ServerSnapshot } from './client.js';
 import { type ContractInput, type ContractReport, runContracts, validateContract } from './contracts.js';
 import { type LintOptions, type LintReport, lintSnapshot } from './lint.js';
+import { type CatalogSnapshot, createSnapshot } from './snapshot.js';
 import { analyzeTokens, type TokenReport } from './tokens.js';
 import { VERSION } from './version.js';
 
@@ -42,6 +43,16 @@ export interface ProbeReport {
 export function auditSnapshot(snapshot: ServerSnapshot, options: LintOptions = {}): AuditReport {
   const lint = lintSnapshot(snapshot, options);
   return { passed: lint.passed, lint, tokens: analyzeTokens(snapshot, options) };
+}
+
+/** Connects to a server and captures its catalog for `diffSnapshots` or `serializeSnapshot`. */
+export async function captureSnapshot(target: ProbeTarget, options: { timeoutMs?: number } = {}): Promise<CatalogSnapshot> {
+  const client = await ProbeClient.connect(target, options);
+  try {
+    return createSnapshot(await client.discover());
+  } finally {
+    await client.close();
+  }
 }
 
 /** Connects to a server, runs the requested checks and always closes the connection. */
